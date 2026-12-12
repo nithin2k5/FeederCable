@@ -4189,6 +4189,13 @@ def render(parent):
                     frame = camera.grab(cams[f"cam{cid}_index"],
                                         cams[f"cam{cid}_width"], cams[f"cam{cid}_height"])
                     if frame is None:
+                        # The stream reopens a camera that dropped out; give it
+                        # time to come back before calling the part NG.
+                        _log(f"Vision CAM{cid}: no frame — waiting for the camera to reconnect")
+                        frame = camera.grab(cams[f"cam{cid}_index"],
+                                            cams[f"cam{cid}_width"], cams[f"cam{cid}_height"],
+                                            timeout=10.0)
+                    if frame is None:
                         state["cam_results"][cid] = "ERROR"
                         _log(f"Vision CAM{cid} ERROR: no frame from the camera")
                         vision_failed.append(cid)

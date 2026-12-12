@@ -126,6 +126,8 @@ def end_flip_preview():
 
 # ~1s of failed reads at the 20ms retry interval.
 _MAX_CONSECUTIVE_READ_FAILURES = 50
+# Pause between attempts to reopen a device that has dropped out.
+_RECONNECT_INTERVAL = 1.0
 
 
 class CameraStream:
@@ -145,6 +147,8 @@ class CameraStream:
         self._open_ok = False
         self._thread = None
         self._prev_reader = None
+        # Times the device dropped out and was reopened, for the log.
+        self.reconnects = 0
 
     # ── lifecycle ───────────────────────────────────────────────────────────
 
@@ -186,13 +190,16 @@ class CameraStream:
             self._running = False
         self._opened.set()
 
-        # A device can open and then never deliver a frame (unplugged mid-session,
-        # held by another process). Give up rather than let a reader block until
-        # its timeout — an inspection stalling the test cycle is worse than a
-        # fast "camera unavailable".
+        # A device that stops delivering frames mid-session (a USB drop, a
+        # power-saving suspend, a glitch on the cable) is closed and reopened
+        # here, on this same thread, so there is still only ever one capture on
+        # the device. The reader used to give up for good instead -- but the
+        # live preview keeps the dead stream registered, so every later
+        # inspection was handed it, got no frame and judged the part NG until
+        # the Test Console was reopened, though the camera was back in a second.
         consecutive_failures = 0
         while self._running:
-            ret, frame = self._cap.read()
+            ret, frame = self._cap.read() if self._cap is not None else (False, None)
             if ret:
                 code = _FLIP_CODES.get(_flipped(self.index))
                 if code is not None:
@@ -204,13 +211,38 @@ class CameraStream:
             else:
                 consecutive_failures += 1
                 if consecutive_failures >= _MAX_CONSECUTIVE_READ_FAILURES:
-                    self._running = False
-                    break
-                time.sleep(0.02)
+                    self._reconnect()
+                    consecutive_failures = 0
+                else:
+                    time.sleep(0.02)
 
         if self._cap is not None:
             self._cap.release()
             self._cap = None
+
+    def _reconnect(self):
+        """Close the device and reopen it, retrying until it answers or the
+        stream is released. Runs on the reader thread only."""
+        # No stale frame while the device is gone, and a reopened device has to
+        # settle its exposure again before read() will judge from it.
+        with self._frame_lock:
+            self._frame = None
+            self._frames_read = 0
+        self.reconnects += 1
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
+        while self._running:
+            cap = cv2.VideoCapture(self.index, cv2.CAP_DSHOW)
+            if cap.isOpened():
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._height)
+                ret, _ = cap.read()
+                if ret:
+                    self._cap = cap
+                    return
+            cap.release()
+            time.sleep(_RECONNECT_INTERVAL)
 
     def wait_until_open(self, timeout: float = 5.0) -> bool:
         self._opened.wait(timeout)
