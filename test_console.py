@@ -4158,6 +4158,7 @@ def render(parent):
 
         # --- VISION VERIFICATION (Contour Matching) ---
         vision_failed = []   # every enabled camera that did not come back OK
+        camera_fault = []    # enabled cameras that gave no frame at all
         if vision_ctrl:
             vision_ctrl.reload_config()
 
@@ -4196,10 +4197,11 @@ def render(parent):
                                             cams[f"cam{cid}_width"], cams[f"cam{cid}_height"],
                                             timeout=10.0)
                     if frame is None:
-                        state["cam_results"][cid] = "ERROR"
-                        _log(f"Vision CAM{cid} ERROR: no frame from the camera")
-                        vision_failed.append(cid)
-                        continue
+                        # No frame means the part was never inspected, so it is
+                        # a fault with the station, not an NG for the part.
+                        _log(f"Vision CAM{cid}: no frame from the camera — camera fault")
+                        camera_fault.append(cid)
+                        break
                     r = vision_ctrl.inspect(state["pno"], frame=frame)
                     state["cam_results"][cid] = r.judgement
                     _after(0, lambda res=r, c=cid: _show_vision_frame(res, c))
@@ -4227,6 +4229,21 @@ def render(parent):
         else:
             _log("Vision skipped (not initialized/disabled). Proceeding with electrical tests.")
         # --- END VISION VERIFICATION ---
+
+        # A camera that gave no frame aborts the cycle the way a PLC that
+        # cannot be reached does: nothing is recorded, and the operator checks
+        # the camera and starts the test again. Saving it as VISION NG failed
+        # parts that had never been looked at.
+        if camera_fault:
+            names = ", ".join(f"Camera {cid}" for cid in camera_fault)
+            popup = (f"No image from {names}.\n\n"
+                     "Check that the camera is plugged in and its cable is secure, "
+                     "then start the test again.\n\nThis part has not been recorded.")
+            _log(f"Camera fault on {names} — aborting, nothing recorded")
+            _after(0, lambda m=popup: messagebox.showwarning("Camera", m)); _after(0, lambda: _set_verdict("READY", "#1a1a1a", "#555")); _after(0, lambda: scan_lbl.config(text="❌  Camera not responding — check the camera and retry", bg="#220000", fg="#ff5555"))
+            _clear_all_io_indicators()
+            state["ng_showing"] = True
+            state["test_running"] = False; state["ct_running"] = False; _after(0, _ct_tick_stop); _after(0, _update_counts); _after(0, lambda: btn_start.config(state="normal", bg="#1b5e20", fg="white", text="▶  START TEST")); _after(0, _input_poll_start); return
 
         # Vision is part of the verdict, not just a line in the log and a
         # column in the record: a part the cameras did not pass used to ship
