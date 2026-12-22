@@ -75,8 +75,8 @@ CHAPTERS = [
 
 ("Loading a Part", [
     ("steps", [
-        "Type the Part Number into the Part No field and press ENTER.",
-        "Scan the JIG label. The machine checks it before accepting the part.",
+        "Scan the master cable's Part Number label into the Part No field.",
+        "Scan the JIG label (the Part Number followed by J). The machine checks it before accepting the part.",
         "The specs for the part load from the database and appear in Inspection Specification.",
         "A START marker label prints, opening the run for that part.",
     ]),
@@ -84,6 +84,7 @@ CHAPTERS = [
     ("bul", [
         "The JIG label must end with the letter J.",
         "Everything before that J must match the Part Number exactly.",
+        "Both must be scanned. Typing or pasting a Part Number or JIG label is refused and the field clears for a scan.",
     ]),
     ("p", "So part FC-2291 is only accepted with jig FC-2291J. Anything else is "
           "refused and the field clears for another scan. This is what stops a "

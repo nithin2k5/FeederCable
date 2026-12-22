@@ -2873,7 +2873,7 @@ def render(parent):
 
     scan_outer = tk.Frame(left_area, bg="#222", padx=2, pady=2)
     scan_outer.pack(fill="x", pady=(4, 2))
-    scan_lbl = tk.Label(scan_outer, text="Enter Part Number + Employee ID, then press ENTER or START", bg="#001830", fg="#555", font=("Arial", _fs(11), "bold"), pady=5)
+    scan_lbl = tk.Label(scan_outer, text="Enter Employee ID, then scan the Part Number and the JIG label", bg="#001830", fg="#555", font=("Arial", _fs(11), "bold"), pady=5)
     scan_lbl.pack(fill="both", expand=True)
 
     tk.Label(left_area, text="Today's PASS Records", bg="black", fg="white", font=("Arial", _fs(12), "bold")).pack(fill="x", pady=(3, 1))
@@ -3257,7 +3257,7 @@ def render(parent):
         _reset_test_display()
         try:
             if scan_lbl.winfo_exists():
-                scan_lbl.config(text="Enter Part Number + Employee ID, then press ENTER or START",
+                scan_lbl.config(text="Enter Employee ID, then scan the Part Number and the JIG label",
                                 bg="#001830", fg="#555")
         except Exception: pass
 
@@ -5087,10 +5087,10 @@ def render(parent):
         if not emp:
             ent_emp.config(state="normal", bg="black"); ent_emp.focus_set()
             _load_today_pass()
-            _log("Enter Employee ID, then the new Part Number."); return
+            _log("Enter Employee ID, then scan the new Part Number."); return
         ent_pno.config(state="normal", bg="black"); ent_pno.focus_set()
         _load_today_pass()
-        _log("Ready for the next part — enter the new Part Number.")
+        _log("Ready for the next part — scan the new Part Number.")
 
     btn_next_part.config(command=lambda: _next_part(reset_emp=True))
 
@@ -5107,14 +5107,71 @@ def render(parent):
         ent_pno.focus_set()
     ent_emp.bind("<Return>", _on_emp_enter)
 
+    # The part is loaded by two scans -- the master cable's label, then the
+    # JIG's -- and never by typing. A keyboard-wedge scanner and a keyboard
+    # look the same to Tk, so the difference is told by timing: a scanner
+    # sends its whole code as one burst, a few ms a character, which no one
+    # typing a part number can keep up. Key times are Tk's event.time, taken
+    # as each key event is made, which tracks the keystrokes themselves
+    # better than reading the clock in this handler. Paste and editing keys (BackSpace, arrows,
+    # Delete) mark the entry as typed, so a code cannot be assembled by hand.
+    _SCAN_MAX_GAP_MS = 60
+    _SCAN_MIN_CHARS = 3
+    _MODIFIER_KEYS = {"Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+                      "Caps_Lock", "Num_Lock", "Win_L", "Win_R", "Meta_L", "Meta_R"}
+
+    def _scan_only(entry, on_scan, what: str):
+        keys = {"times": [], "typed": False}
+
+        def _reset(_e=None):
+            keys["times"] = []; keys["typed"] = False
+
+        def _key(e):
+            if e.keysym in _MODIFIER_KEYS: return
+            if len(e.char) == 1 and e.char.isprintable():
+                keys["times"].append(e.time)
+            else:
+                keys["typed"] = True
+
+        def _typed(_e=None):
+            keys["typed"] = True
+            return "break"
+
+        def _enter(e):
+            if str(entry.cget("state")) != "normal":
+                _reset(); return
+            text = entry.get().strip()
+            times = keys["times"] + [e.time]
+            gaps = [b - a for a, b in zip(times, times[1:])]
+            scanned = (not keys["typed"] and len(keys["times"]) >= max(len(text), _SCAN_MIN_CHARS)
+                       and all(0 <= g <= _SCAN_MAX_GAP_MS for g in gaps))
+            _reset()
+            if not text: return
+            if not scanned:
+                _log(f"{what}: typed entry '{text.upper()}' refused — scan the barcode.")
+                entry.delete(0, "end")
+                messagebox.showwarning("Scan Required",
+                                       f"{what} must be scanned with the barcode scanner.\n\n"
+                                       "Typing it in is not accepted.")
+                entry.focus_set()
+                return
+            on_scan(e)
+
+        entry.bind("<Key>", _key)
+        entry.bind("<FocusIn>", _reset, add="+")
+        for seq in ("<<Paste>>", "<<PasteSelection>>", "<Button-2>", "<Button-3>"):
+            entry.bind(seq, _typed)
+        for seq in ("<Return>", "<KP_Enter>"):
+            entry.bind(seq, _enter)
+
     def _on_pno_enter(event=None):
         pno = ent_pno.get().strip().upper()
         if not pno: return
-        _log(f"Part Number '{pno}' entered. Waiting for JIG scan.")
+        _log(f"Part Number '{pno}' scanned. Waiting for JIG scan.")
         ent_pno.config(state="readonly", bg="#0d0d0d")
         ent_jig.config(state="normal", bg="black")
         ent_jig.focus_set()
-    ent_pno.bind("<Return>", _on_pno_enter)
+    _scan_only(ent_pno, _on_pno_enter, "Part Number")
 
     _overlay_jobs = {}  # cam_id -> pending _after() id for reverting the overlay
 
@@ -5237,7 +5294,8 @@ def render(parent):
         pno = ent_pno.get().strip().upper()
         
         if not jig.endswith("J"):
-            messagebox.showwarning("JIG Error", "End of the JIG label 'J' is compulsory. Please insert correct JIG.")
+            _log(f"JIG scan '{jig}' refused — the JIG label must end with J.")
+            messagebox.showwarning("JIG Error", "End of the JIG label 'J' is compulsory. Please scan the JIG label (part number + J).")
             ent_jig.delete(0, "end"); ent_jig.focus_set(); return
             
         if jig[:-1] != pno:
@@ -5270,7 +5328,7 @@ def render(parent):
             # release just the part and ask for it again, rather than logging
             # the operator out and wiping the day's records off the panel.
             btn_start.config(bg="#1a1a1a", fg="#444"); _next_part()
-    ent_jig.bind("<Return>", _on_jig_enter)
+    _scan_only(ent_jig, _on_jig_enter, "JIG label")
 
     _load_today_pass(); _log("System ready. Enter Employee ID and press ENTER.")
     set_com_status("HiPot", False); set_com_status("IO Ctrl", False); set_com_status("Scanner", False); set_com_status("Printer", False)
